@@ -27,6 +27,12 @@ outputs/*
 !outputs/**/
 !outputs/**/.gitkeep
 
+# Saved cameras can contain RTSP usernames/passwords
+config/
+
+# Local test videos and audio
+fyp videos/
+
 # Ignore media files by extension
 *.mp4
 *.mov

@@ -46,7 +46,22 @@ Each badge is `OK`, `NO`, or `?` (not visible from this angle).
 
 ---
 
-## Usage
+## Desktop app
+
+```bash
+python app.py
+```
+
+* **+ Add camera**: laptop/USB webcam (number, `0` = built-in), IP camera by RTSP (`rtsp://...`) or HTTP/MJPEG (`http://...`, e.g. a phone running an IP-camera app), or a video file. Cameras are saved in `config/cameras.json` and come back on restart.
+* **Upload video**: process a recorded video. The annotated result is saved to `outputs/annotated_videos/<name>_processed.mp4`.
+* **Per-camera features** (⚙): choose one or more features for each camera. Available now: PPE check. Number plates and virtual fence are listed as "coming soon".
+* **Tile buttons**: – minimise (restore from the bar at the bottom), ⛶ full screen (Esc or double-click to exit), ✕ remove.
+* **Alerts panel**: a PPE violation that lasts about 1 second raises one alert per person, with a snapshot. **False alarm** dismisses it and stops alerts for that person (shown grey on screen). **Confirm** records it as real. Every alert and decision is logged in `outputs/alerts_log.csv`, with snapshots in `outputs/alert_snapshots/`.
+* Live cameras always show the newest frame (frames are skipped while detection runs, so there's no growing delay). Uploaded videos process every frame.
+
+Adding a feature later: subclass `Feature` in `src/features.py`, set `available = True`, and register it in `FEATURES`. The UI picks it up automatically.
+
+## Usage (command line)
 
 ### 1. Image Detection
 Run PPE detection on images in `PPE_PICS`:
