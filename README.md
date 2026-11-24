@@ -2,8 +2,10 @@
 
 An automated surveillance safety audit system built with **YOLOv8** and **ByteTrack** for tracking and auditing the 3 mandatory Personal Protective Equipment (**PPE**) categories:
 1. **Hardhat / Helmet** (`H`)
-2. **Safety Vest / Full Sleeves** (`V/S`)
+2. **Full Sleeves** (`SL`): forearms covered by the uniform / boiler suit
 3. **Work Gloves** (`GL`)
+
+Each badge is `OK`, `NO`, or `?` (not visible from this angle).
 
 ---
 
@@ -11,11 +13,13 @@ An automated surveillance safety audit system built with **YOLOv8** and **ByteTr
 
 * **ByteTrack Tracking**: Each worker is assigned a persistent tracking ID (e.g., `ID: #1`, `ID: #2`) across video frames.
 * **Helmet Detection**: Uses fine-tuned YOLOv8 PPE detection with spatial matching in the head region.
-* **Vest / Full Sleeves Check**: Uses YOLO detection for fluorescent vests and pose-guided forearm analysis (elbow $\rightarrow$ wrist) to verify coverage by full sleeves / boiler suit.
-* **Glove Check**: Uses pose-guided wrist keypoints to analyze hand patches and verify work gloves vs. bare skin.
-* **Compliance Standard**: A worker is labeled **`[SAFE]` (Green)** only if all 3 requirements are satisfied:
-  $$\text{Compliant} = \text{Helmet} \land (\text{Vest} \lor \text{Full Sleeves}) \land \text{Gloves}$$
-  Otherwise, the worker is flagged as **`[VIOLATION]` (Red)**.
+* **Full Sleeves Check**: Pose-guided forearm analysis (elbow $\rightarrow$ wrist) checks for bare skin. A safety vest is still detected and drawn, but it does **not** replace full sleeves.
+* **Glove Check**: A glove detection, or pose-guided wrist patches checked for bare skin.
+* **Compliance Standard**:
+  $$\text{Compliant} = \text{Helmet} \land \text{Full Sleeves} \land \text{Gloves}$$
+  * **`[SAFE]` (Green)**: all 3 items seen and OK.
+  * **`[VIOLATION]` (Red)**: any item seen and missing.
+  * **`[UNKNOWN]` (Amber)**: nothing missing, but an item is hidden at this angle (e.g. arms behind the body).
 
 ---
 
@@ -56,3 +60,19 @@ Run tracking and safety audit on videos in `PPE_VIDS`:
 python track_video.py --video PPE_VIDS/IMG_0475.MOV --output outputs/annotated_videos --max-frames 150
 ```
 *(Omit `--max-frames` to process the entire video).*
+
+Speed options:
+| Flag | Default | Effect |
+|---|---|---|
+| `--ppe-every N` | 3 | Run PPE + pose checks every N frames; tracking still runs every frame. Each person's status is a majority vote of their last 5 checks, so it doesn't flicker. `1` = every frame (slowest). |
+| `--imgsz` | 1280 | PPE model input size. Keep 1280 for small/distant workers; 640 is faster. |
+| `--pose-imgsz` | 256 | Pose input size for person crops. 640 was the original (slower). |
+
+Measured on a 6-thread CPU, 1080p site video with ~8 workers per frame (40 frames):
+| Version | FPS |
+|---|---|
+| Original | 1.5 |
+| New, `--ppe-every 1` | 3.3 |
+| New, default (`--ppe-every 3`) | 6.7 |
+
+The YOLOv8n person and pose weights (`models/yolov8n.pt`, `models/yolov8n-pose.pt`) download automatically on first run.
