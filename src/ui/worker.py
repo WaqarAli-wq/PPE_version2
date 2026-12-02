@@ -103,8 +103,11 @@ class CameraWorker(QThread):
                 frame = frame.copy() if self.cfg.is_live else frame
                 started = time.perf_counter()
 
+                # Time of this frame: real clock for live cameras; position in the video for
+                # files (processing is slower than real time, so the clock would be wrong there)
+                t = time.time() if self.cfg.is_live else frames / src.fps
                 for f in list(self._features.values()):
-                    for a in f.process(frame):
+                    for a in f.process(frame, t):
                         self.alert.emit(a)
 
                 if not self.cfg.is_live:

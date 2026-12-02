@@ -47,8 +47,9 @@ class Feature:
     def load(self) -> None:
         """Load models (called once, in the camera's worker thread)."""
 
-    def process(self, frame: np.ndarray) -> List[Alert]:
-        """Draw results onto `frame` in place and return NEW alerts."""
+    def process(self, frame: np.ndarray, t: float) -> List[Alert]:
+        """Draw results onto `frame` in place and return NEW alerts.
+        t = time of the frame in seconds (video time for files, clock time for live)."""
         raise NotImplementedError
 
     def suppress(self, object_id: int) -> None:
@@ -68,15 +69,23 @@ class PPEFeature(Feature):
     title = "PPE check"
     description = "Helmet + (vest or full sleeves) + gloves on every worker"
 
-    def __init__(self, camera_id: str, camera_name: str, confirm_frames: int = 3):
+    GRACE_SECONDS = 5.0     # a violation must last this long before it is shown / alerted
+    RECOVER_SECONDS = 1.0   # "recovered" = compliant for at least this long without a break
+    FORGET_SECONDS = 2.0    # forget a person's timer if they are not seen for this long
+
+    def __init__(self, camera_id: str, camera_name: str, grace_seconds: float = GRACE_SECONDS):
         super().__init__(camera_id, camera_name)
-        # Alert only after this many processed frames in a row show a violation,
-        # so one missed detection doesn't raise an alarm.
-        self.confirm_frames = confirm_frames
+        # If the worker fixes the problem within the grace time (e.g. puts the helmet back
+        # on), nothing is reported. The detector's per-frame result flickers, so a single
+        # OK frame does not count as recovering: they must stay OK for RECOVER_SECONDS.
+        self.grace_seconds = grace_seconds
         self.tracker = None
         self.frame_idx = 0
         self._alerted: Set[int] = set()
-        self._streak: Dict[int, int] = {}
+        self._violating_since: Dict[int, float] = {}  # track id -> time the violation started
+        self._ok_since: Dict[int, float] = {}         # track id -> start of the current OK run
+        self._last_seen: Dict[int, float] = {}
+        self._last_bad: Dict[int, dict] = {}          # track id -> last non-compliant ppe_status
 
     def load(self) -> None:
         from src.tracker import PPETracker  # heavy (PyTorch): imported only when PPE is used
@@ -89,7 +98,20 @@ class PPEFeature(Feature):
                 "vest or full sleeves": status.get("vest", False) or status.get("full_sleeves", False),
                 "gloves": status.get("gloves", False)}
 
-    def process(self, frame: np.ndarray) -> List[Alert]:
+    @staticmethod
+    def _draw_checking(frame: np.ndarray, tid: int, bbox, seconds_left: float) -> None:
+        """Worker is non-compliant but still inside the grace time: neutral amber box, no 'violation'."""
+        x1, y1, x2, y2 = bbox
+        amber = (0, 165, 255)
+        draw_corner_rect(frame, (x1, y1, x2, y2), amber, thickness=2)
+        text = f"ID: #{tid} [CHECKING {seconds_left:.0f}s]"
+        (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)
+        cv2.rectangle(frame, (x1, max(0, y1 - 24)), (x1 + tw + 10, y1), amber, -1)
+        cv2.putText(frame, text, (x1 + 5, max(16, y1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2,
+                    cv2.LINE_AA)
+
+    def process(self, frame: np.ndarray, t: float) -> List[Alert]:
+        """t = time of this frame in seconds (video time for files, clock time for live)."""
         persons, items = self.tracker.process_frame(frame, frame_idx=self.frame_idx)
         self.frame_idx += 1
         snapshot_src = frame.copy()  # clean copy for alert thumbnails
@@ -100,53 +122,82 @@ class PPEFeature(Feature):
                 draw_ppe_item(frame, it["label"], it["conf"], it["bbox"])
 
         alerts = []
-        counts = {"helmet": 0, "vest or full sleeves": 0, "gloves": 0, "safe": 0}
+        counts = {"helmet": 0, "vest or full sleeves": 0, "gloves": 0, "safe": 0, "violation": 0, "checking": 0}
         for p in persons:
             tid, status = p["track_id"], p["ppe_status"]
             have = self._items(status)
             for k, ok in have.items():
                 counts[k] += ok
             compliant = all(have.values())
-            counts["safe"] += compliant
+
+            # --- 5-second grace timer ---
+            self._last_seen[tid] = t
+            if not compliant:
+                self._last_bad[tid] = status  # what was missing, to keep showing it during flickers
+            if compliant:
+                ok_since = self._ok_since.setdefault(tid, t)
+                if t - ok_since >= self.RECOVER_SECONDS:
+                    self._violating_since.pop(tid, None)  # really recovered: forget the violation
+            else:
+                self._ok_since.pop(tid, None)
+                self._violating_since.setdefault(tid, t)
+            in_violation = tid in self._violating_since  # includes a brief OK flicker
+            elapsed = t - self._violating_since.get(tid, t)
+            confirmed = in_violation and elapsed >= self.grace_seconds
+            if in_violation and compliant and not confirmed:
+                compliant = False  # a one-frame "OK" inside the grace time is still "checking"
 
             if self.is_suppressed(tid):  # operator marked it as a false alarm
                 x1, y1, x2, y2 = p["bbox"]
                 draw_corner_rect(frame, (x1, y1, x2, y2), (150, 150, 150))
                 cv2.putText(frame, f"ID: #{tid} [FALSE ALARM]", (x1 + 3, max(14, y1 - 6)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
+                counts["safe"] += compliant
                 continue
-            draw_person_track(frame, tid, p["bbox"], status)
 
-            # --- alerts (UI addition) ---
-            self._streak[tid] = self._streak.get(tid, 0) + 1 if not compliant else 0
-            if self._streak[tid] >= self.confirm_frames and tid not in self._alerted:
-                self._alerted.add(tid)
-                x1, y1, x2, y2 = [max(0, v) for v in p["bbox"]]
-                alerts.append(Alert(
-                    camera_id=self.camera_id, camera_name=self.camera_name, feature=self.key,
-                    object_id=tid, title=f"PPE violation - ID #{tid}",
-                    detail="Missing: " + ", ".join(k for k, ok in have.items() if not ok),
-                    snapshot=snapshot_src[y1:y2, x1:x2].copy()))
+            if compliant and not confirmed:
+                counts["safe"] += 1
+                draw_person_track(frame, tid, p["bbox"], status)          # green SAFE (original)
+            elif confirmed:
+                counts["violation"] += 1
+                bad = self._last_bad.get(tid, status)
+                draw_person_track(frame, tid, p["bbox"], bad)             # red VIOLATION (original)
+                if tid not in self._alerted:
+                    self._alerted.add(tid)
+                    x1, y1, x2, y2 = [max(0, v) for v in p["bbox"]]
+                    alerts.append(Alert(
+                        camera_id=self.camera_id, camera_name=self.camera_name, feature=self.key,
+                        object_id=tid, title=f"PPE violation - ID #{tid}",
+                        detail="Missing: " + ", ".join(k for k, ok in self._items(bad).items() if not ok),
+                        snapshot=snapshot_src[y1:y2, x1:x2].copy()))
+            else:
+                counts["checking"] += 1
+                self._draw_checking(frame, tid, p["bbox"], self.grace_seconds - elapsed)
 
         n = len(persons)
+        judged = counts["safe"] + counts["violation"]
         draw_hud(frame, "SURVEILLANCE SAFETY AUDIT", {
             "Tracked Persons": n,
             "Helmets Detected": f"{counts['helmet']}/{n}",
             "Sleeves/Vest OK": f"{counts['vest or full sleeves']}/{n}",
             "Gloves Detected": f"{counts['gloves']}/{n}",
             "Compliant (Safe)": counts["safe"],
-            "Violations (Risk)": n - counts["safe"],
-            "Compliance Rate": f"{counts['safe'] / n * 100:.1f}%" if n else "N/A",
+            "Violations (Risk)": counts["violation"],
+            f"Checking (<{self.grace_seconds:.0f}s)": counts["checking"],
+            "Compliance Rate": f"{counts['safe'] / judged * 100:.1f}%" if judged else "N/A",
         })
-        present = {p["track_id"] for p in persons}
-        self._streak = {t: k for t, k in self._streak.items() if t in present}
+        # forget people who have not been seen for a while (short detection gaps are tolerated)
+        gone = [i for i, seen in self._last_seen.items() if t - seen > self.FORGET_SECONDS]
+        for i in gone:
+            for d in (self._last_seen, self._violating_since, self._ok_since, self._last_bad):
+                d.pop(i, None)
         return alerts
 
 
 class ComingSoon(Feature):
     available = False
 
-    def process(self, frame):
+    def process(self, frame, t):
         return []
 
 
