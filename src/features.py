@@ -12,8 +12,7 @@ from typing import Dict, List, Optional, Set
 import cv2
 import numpy as np
 
-from src.compliance import VIOLATION, compliance, item_states
-from src.visualizer import draw_person_track, draw_ppe_item, draw_corner_rect
+from src.visualizer import draw_corner_rect, draw_hud, draw_person_track, draw_ppe_item
 
 
 @dataclass
@@ -63,54 +62,84 @@ class Feature:
 
 
 class PPEFeature(Feature):
+    """Runs the team's original PPE pipeline (src/tracker.py, src/visualizer.py) unchanged."""
+
     key = "ppe"
     title = "PPE check"
-    description = "Helmet, full sleeves and gloves on every worker"
+    description = "Helmet + (vest or full sleeves) + gloves on every worker"
 
-    def __init__(self, camera_id: str, camera_name: str, ppe_every: int = 3, confirm_frames: int = 10):
+    def __init__(self, camera_id: str, camera_name: str, confirm_frames: int = 3):
         super().__init__(camera_id, camera_name)
-        self.ppe_every = ppe_every
-        # Only alert after the violation holds for this many processed frames in a row
-        # (about 3 PPE checks), so a single missed detection doesn't raise an alarm.
+        # Alert only after this many processed frames in a row show a violation,
+        # so one missed detection doesn't raise an alarm.
         self.confirm_frames = confirm_frames
         self.tracker = None
+        self.frame_idx = 0
         self._alerted: Set[int] = set()
         self._streak: Dict[int, int] = {}
 
     def load(self) -> None:
         from src.tracker import PPETracker  # heavy (PyTorch): imported only when PPE is used
-        self.tracker = PPETracker(conf=0.30, ppe_every=self.ppe_every)
+        self.tracker = PPETracker(conf=0.30)  # same settings as track_video.py
+
+    @staticmethod
+    def _items(status: Dict[str, bool]) -> Dict[str, bool]:
+        """The 3 mandatory items, exactly as track_video.py computes them."""
+        return {"helmet": status.get("helmet", False),
+                "vest or full sleeves": status.get("vest", False) or status.get("full_sleeves", False),
+                "gloves": status.get("gloves", False)}
 
     def process(self, frame: np.ndarray) -> List[Alert]:
-        persons, items = self.tracker.process_frame(frame)
+        persons, items = self.tracker.process_frame(frame, frame_idx=self.frame_idx)
+        self.frame_idx += 1
         snapshot_src = frame.copy()  # clean copy for alert thumbnails
+
+        # --- drawing: same as track_video.py ---
         for it in items:
             if it["category"] in ("helmet", "vest", "gloves"):
                 draw_ppe_item(frame, it["label"], it["conf"], it["bbox"])
 
         alerts = []
+        counts = {"helmet": 0, "vest or full sleeves": 0, "gloves": 0, "safe": 0}
         for p in persons:
             tid, status = p["track_id"], p["ppe_status"]
-            if self.is_suppressed(tid):
+            have = self._items(status)
+            for k, ok in have.items():
+                counts[k] += ok
+            compliant = all(have.values())
+            counts["safe"] += compliant
+
+            if self.is_suppressed(tid):  # operator marked it as a false alarm
                 x1, y1, x2, y2 = p["bbox"]
                 draw_corner_rect(frame, (x1, y1, x2, y2), (150, 150, 150))
                 cv2.putText(frame, f"ID: #{tid} [FALSE ALARM]", (x1 + 3, max(14, y1 - 6)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
                 continue
             draw_person_track(frame, tid, p["bbox"], status)
-            violating = compliance(status) == VIOLATION
-            self._streak[tid] = self._streak.get(tid, 0) + 1 if violating else 0
-            if violating and self._streak[tid] >= self.confirm_frames and tid not in self._alerted:
+
+            # --- alerts (UI addition) ---
+            self._streak[tid] = self._streak.get(tid, 0) + 1 if not compliant else 0
+            if self._streak[tid] >= self.confirm_frames and tid not in self._alerted:
                 self._alerted.add(tid)
-                missing = [k for k, v in item_states(status).items() if v is False]
                 x1, y1, x2, y2 = [max(0, v) for v in p["bbox"]]
                 alerts.append(Alert(
                     camera_id=self.camera_id, camera_name=self.camera_name, feature=self.key,
                     object_id=tid, title=f"PPE violation - ID #{tid}",
-                    detail="Missing: " + ", ".join({"sleeves": "full sleeves"}.get(m, m) for m in missing),
+                    detail="Missing: " + ", ".join(k for k, ok in have.items() if not ok),
                     snapshot=snapshot_src[y1:y2, x1:x2].copy()))
+
+        n = len(persons)
+        draw_hud(frame, "SURVEILLANCE SAFETY AUDIT", {
+            "Tracked Persons": n,
+            "Helmets Detected": f"{counts['helmet']}/{n}",
+            "Sleeves/Vest OK": f"{counts['vest or full sleeves']}/{n}",
+            "Gloves Detected": f"{counts['gloves']}/{n}",
+            "Compliant (Safe)": counts["safe"],
+            "Violations (Risk)": n - counts["safe"],
+            "Compliance Rate": f"{counts['safe'] / n * 100:.1f}%" if n else "N/A",
+        })
         present = {p["track_id"] for p in persons}
-        self._streak = {t: n for t, n in self._streak.items() if t in present}
+        self._streak = {t: k for t, k in self._streak.items() if t in present}
         return alerts
 
 
