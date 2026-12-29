@@ -1,73 +1,68 @@
-# PPE Surveillance & Safety Audit System
+# PPE Surveillance System, version 2
 
-An automated surveillance safety audit system built with **YOLOv8** and **ByteTrack** for tracking and auditing the 3 mandatory Personal Protective Equipment (**PPE**) categories:
-1. **Hardhat / Helmet** (`H`)
-2. **Safety Vest / Full Sleeves** (`V/S`)
-3. **Work Gloves** (`GL`)
+A desktop app that watches site video, tracks each worker and checks for a **helmet**, a **uniform** and **gloves**.
+It is made for work uniforms used in Pakistan: the model is a YOLOv8n fine-tuned on images from our own site there, where
+the uniform is a blue one-piece coverall. Ready-made PPE models look for fluorescent vests and miss it.
 
----
+## Install and run
 
-## Architecture & How It Works
-
-* **ByteTrack Tracking**: Each worker is assigned a persistent tracking ID (e.g., `ID: #1`, `ID: #2`) across video frames.
-* **Helmet Detection**: Uses fine-tuned YOLOv8 PPE detection with spatial matching in the head region.
-* **Vest / Full Sleeves Check**: Uses YOLO detection for fluorescent vests and pose-guided forearm analysis (elbow $\rightarrow$ wrist) to verify coverage by full sleeves / boiler suit.
-* **Glove Check**: Uses pose-guided wrist keypoints to analyze hand patches and verify work gloves vs. bare skin.
-* **Compliance Standard**: A worker is labeled **`[SAFE]` (Green)** only if all 3 requirements are satisfied:
-  $$\text{Compliant} = \text{Helmet} \land (\text{Vest} \lor \text{Full Sleeves}) \land \text{Gloves}$$
-  Otherwise, the worker is flagged as **`[VIOLATION]` (Red)**.
-
----
-
-## Project Structure
-
-```
-├── models/
-│   ├── ppe_construction_yolov8.pt  # Fine-tuned PPE weights (Hardhat, Vest, Gloves)
-│   ├── yolov8n-pose.pt             # Pose model for sleeve & hand keypoint inspection
-│   └── yolov8n.pt                  # ByteTrack person detector & tracker
-├── src/
-│   ├── detector.py                 # Primary PPE object detector (HEIC & RGB)
-│   ├── pose_analyzer.py           # Pose-guided sleeve, glove, and uniform analyzer
-│   ├── tracker.py                  # ByteTrack tracking & 3-class status fusion
-│   └── visualizer.py               # HUD overlay & 3-badge visualizer
-├── PPE_PICS/                       # Photos (.HEIC, .jpg, .png)
-├── PPE_VIDS/                       # Surveillance videos (.MOV, .mp4)
-├── outputs/
-│   ├── annotated_images/           # Output audited images
-│   └── annotated_videos/           # Output tracked surveillance videos
-├── detect_images.py                # Image folder detection CLI
-└── track_video.py                  # Video tracking CLI
-```
-
----
-
-## Desktop app
+Made with Python 3.12 on Windows. No graphics card is needed.
 
 ```bash
+pip install -r requirements.txt
 python app.py
 ```
 
-* **+ Add camera**: laptop/USB webcam (number, `0` = built-in), IP camera by RTSP (`rtsp://...`) or HTTP/MJPEG (`http://...`, e.g. a phone running an IP-camera app), or a video file. Cameras are saved in `config/cameras.json` and come back on restart.
-* **Upload video**: process a recorded video. The annotated result is saved to `outputs/annotated_videos/<name>_processed.mp4`.
-* **Per-camera features** (⚙): choose one or more features for each camera. Available now: PPE check (the original pipeline: helmet + vest or full sleeves + gloves). Number plates and virtual fence are listed as "coming soon".
-* **Tile buttons**: – minimise (restore from the bar at the bottom), ⛶ full screen (Esc or double-click to exit), ✕ remove.
-* **Alerts panel**: A PPE violation seen in 3 processed frames in a row raises one alert per person, with a snapshot. **False alarm** dismisses it and stops alerts for that person (shown grey on screen). **Confirm** records it as real. Every alert and decision is logged in `outputs/alerts_log.csv`, with snapshots in `outputs/alert_snapshots/`.
-* Live cameras always process the newest frame (frames in between are skipped, so there is no growing delay). Uploaded videos process every frame.
+Press **Upload video** to check a recording, or **+ Add camera** for a webcam, an RTSP or HTTP camera, or a video file.
+Finished videos are saved in `outputs/annotated_videos`. Alerts are listed in `outputs/alerts_log.csv`, with photos in
+`outputs/alert_snapshots`.
 
-Adding a feature later: subclass `Feature` in `src/features.py`, set `available = True`, and register it in `FEATURES`. The UI picks it up automatically.
+## How it works
 
-## Usage (command line)
+1. The fine-tuned YOLOv8n finds workers, helmets, uniforms and gloves in one run per frame.
+2. BoT-SORT gives each worker an ID and corrects for camera movement.
+3. An item counts for a worker when its centre is in the right part of the worker's box (a helmet near the top, for example).
+4. The decision uses the last 1.5 seconds, not a single frame.
+5. A worker missing any of the three for 5 seconds raises an alert.
 
-### 1. Image Detection
-Run PPE detection on images in `PPE_PICS`:
-```bash
-python detect_images.py --input PPE_PICS --output outputs/annotated_images --conf 0.25
-```
+On screen, green is safe, amber is missing something for less than 5 seconds, red is a violation, and grey was marked as a
+false alarm. `H`, `U` and `GL` stand for helmet, uniform and gloves.
 
-### 2. Video Tracking with ByteTrack
-Run tracking and safety audit on videos in `PPE_VIDS`:
-```bash
-python track_video.py --video PPE_VIDS/IMG_0475.MOV --output outputs/annotated_videos --max-frames 150
-```
-*(Omit `--max-frames` to process the entire video).*
+## What changed from version 1
+
+| | Version 1 | Version 2 |
+|---|---|---|
+| Models per frame | 3 (people, PPE, pose) | 1, fine-tuned on our site images |
+| Uniform | fluorescent vest, or full sleeves by skin colour | the blue coverall, learned from our images |
+| Gloves | detector, or hand skin colour | detector only |
+| Decision | alert after 5 seconds | the same, with each decision based on the last 1.5 seconds |
+| Worker IDs | ByteTrack | BoT-SORT |
+
+Version 1, with its command-line scripts for images, video and training, is under the tag `version-1`.
+
+## Results
+
+Four videos kept out of training, 32 labelled frames, 136 workers. Helmet, uniform and gloves are balanced accuracy, where
+0.5 is guessing and 1.0 is perfect.
+
+| | Helmet | Uniform | Gloves | Workers found |
+|---|---|---|---|---|
+| The app's settings | 0.90 | 0.67 | 0.89 | 95% |
+| Stricter check | 0.89 | 0.68 | 0.74 | 95% |
+
+The app's settings were chosen on these same videos. The stricter check chooses them without the video being scored.
+
+## Known limits
+
+- The correct answers for the test were labelled by AI and have not been checked by a person.
+- The test is small and from one site. The four videos were also used to pick the best training round. Expect lower scores elsewhere.
+- Uniform is the weakest check. Other uniform styles or colours need more training images.
+- People printed on signs can be counted as workers.
+- In moving, crowded videos a worker can get a new ID, which restarts the 5-second timer.
+
+## For developers
+
+- `src/detector.py`: model, confidence limits, zones, smoothing and tracker settings.
+- `src/features.py`: the alert rules. To add a feature, subclass `Feature`, set `available = True` and add it to `FEATURES`.
+- `src/ui/`: the desktop interface.
+- `python tests/test_rules.py`: checks the zone, timer and smoothing rules.

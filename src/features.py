@@ -63,11 +63,11 @@ class Feature:
 
 
 class PPEFeature(Feature):
-    """Runs the team's original PPE pipeline (src/tracker.py, src/visualizer.py) unchanged."""
+    """Our fine-tuned model (src/detector.py) with version 1's 5-second rule."""
 
     key = "ppe"
     title = "PPE check"
-    description = "Helmet + (vest or full sleeves) + gloves on every worker"
+    description = "Helmet + uniform (coverall) + gloves on every worker"
 
     GRACE_SECONDS = 5.0     # a violation must last this long before it is shown / alerted
     RECOVER_SECONDS = 1.0   # "recovered" = compliant for at least this long without a break
@@ -79,8 +79,7 @@ class PPEFeature(Feature):
         # on), nothing is reported. The detector's per-frame result flickers, so a single
         # OK frame does not count as recovering: they must stay OK for RECOVER_SECONDS.
         self.grace_seconds = grace_seconds
-        self.tracker = None
-        self.frame_idx = 0
+        self.detector = None
         self._alerted: Set[int] = set()
         self._violating_since: Dict[int, float] = {}  # track id -> time the violation started
         self._ok_since: Dict[int, float] = {}         # track id -> start of the current OK run
@@ -88,14 +87,14 @@ class PPEFeature(Feature):
         self._last_bad: Dict[int, dict] = {}          # track id -> last non-compliant ppe_status
 
     def load(self) -> None:
-        from src.tracker import PPETracker  # heavy (PyTorch): imported only when PPE is used
-        self.tracker = PPETracker(conf=0.30)  # same settings as track_video.py
+        from src.detector import PPEDetector  # heavy (PyTorch): imported only when PPE is used
+        self.detector = PPEDetector()
 
     @staticmethod
     def _items(status: Dict[str, bool]) -> Dict[str, bool]:
-        """The 3 mandatory items, exactly as track_video.py computes them."""
+        """The 3 mandatory items."""
         return {"helmet": status.get("helmet", False),
-                "vest or full sleeves": status.get("vest", False) or status.get("full_sleeves", False),
+                "uniform": status.get("vest", False),
                 "gloves": status.get("gloves", False)}
 
     @staticmethod
@@ -112,17 +111,14 @@ class PPEFeature(Feature):
 
     def process(self, frame: np.ndarray, t: float) -> List[Alert]:
         """t = time of this frame in seconds (video time for files, clock time for live)."""
-        persons, items = self.tracker.process_frame(frame, frame_idx=self.frame_idx)
-        self.frame_idx += 1
+        persons, items = self.detector.process_frame(frame, t)
         snapshot_src = frame.copy()  # clean copy for alert thumbnails
 
-        # --- drawing: same as track_video.py ---
         for it in items:
-            if it["category"] in ("helmet", "vest", "gloves"):
-                draw_ppe_item(frame, it["label"], it["conf"], it["bbox"])
+            draw_ppe_item(frame, "uniform" if it["category"] == "vest" else it["category"], it["conf"], it["bbox"])
 
         alerts = []
-        counts = {"helmet": 0, "vest or full sleeves": 0, "gloves": 0, "safe": 0, "violation": 0, "checking": 0}
+        counts = {"helmet": 0, "uniform": 0, "gloves": 0, "safe": 0, "violation": 0, "checking": 0}
         for p in persons:
             tid, status = p["track_id"], p["ppe_status"]
             have = self._items(status)
@@ -176,10 +172,10 @@ class PPEFeature(Feature):
 
         n = len(persons)
         judged = counts["safe"] + counts["violation"]
-        draw_hud(frame, "SURVEILLANCE SAFETY AUDIT", {
+        draw_hud(frame, "PPE CHECK - VERSION 2", {
             "Tracked Persons": n,
             "Helmets Detected": f"{counts['helmet']}/{n}",
-            "Sleeves/Vest OK": f"{counts['vest or full sleeves']}/{n}",
+            "Uniform OK": f"{counts['uniform']}/{n}",
             "Gloves Detected": f"{counts['gloves']}/{n}",
             "Compliant (Safe)": counts["safe"],
             "Violations (Risk)": counts["violation"],

@@ -16,6 +16,7 @@ CLASS_COLORS = {
     "helmet": (0, 215, 255),
     "safety vest": (0, 165, 255),   # Bright Orange
     "vest": (0, 165, 255),
+    "uniform": (0, 165, 255),
     "gloves": (200, 100, 200),      # Purple/Magenta
     "no-hardhat": (40, 40, 220),
     "no_helmet": (40, 40, 220),
@@ -69,14 +70,14 @@ def draw_hud(img: np.ndarray, title: str, stats: Dict[str, Any]):
         y += 26
 
 def draw_person_track(img: np.ndarray, track_id: int, bbox: Tuple[int, int, int, int], ppe_status: Dict[str, bool]):
-    """Draw a tracked person with ByteTrack ID and the 3 mandatory PPE badges (Helmet, Vest/Sleeves, Gloves)."""
+    """Draw a tracked person with ByteTrack ID and the 3 mandatory PPE badges (Helmet, Uniform, Gloves)."""
     x1, y1, x2, y2 = bbox
     
     has_helmet = ppe_status.get("helmet", False)
-    has_vest = ppe_status.get("vest", False) or ppe_status.get("full_sleeves", False)
+    has_vest = ppe_status.get("vest", False)
     has_gloves = ppe_status.get("gloves", False)
     
-    # 3 Mandatory PPE items: Helmet + Vest/Sleeves + Gloves
+    # 3 Mandatory PPE items: Helmet + Uniform + Gloves
     is_compliant = has_helmet and has_vest and has_gloves
     box_color = COLOR_SAFE if is_compliant else COLOR_DANGER
     
@@ -89,10 +90,10 @@ def draw_person_track(img: np.ndarray, track_id: int, bbox: Tuple[int, int, int,
     cv2.rectangle(img, (x1, max(0, y1 - 24)), (x1 + tw + 10, y1), box_color, -1)
     cv2.putText(img, header_text, (x1 + 5, max(16, y1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2, cv2.LINE_AA)
     
-    # Badges for the 3 target classes: Helmet, Vest/Sleeves, Gloves
+    # Badges for the 3 target classes: Helmet, Uniform, Gloves
     badges = [
         f"H:{'OK' if has_helmet else 'NO'}",
-        f"V/S:{'OK' if has_vest else 'NO'}",
+        f"U:{'OK' if has_vest else 'NO'}",
         f"GL:{'OK' if has_gloves else 'NO'}"
     ]
     badge_str = " | ".join(badges)

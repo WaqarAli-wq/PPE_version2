@@ -1,5 +1,6 @@
 import math
 import os
+from pathlib import Path
 from typing import Dict, List
 
 from PySide6.QtCore import Qt
@@ -12,7 +13,9 @@ from src.ui import store
 from src.ui.alerts_panel import AlertsPanel
 from src.ui.camera_tile import CameraTile
 from src.ui.dialogs import VIDEO_FILTER, AddCameraDialog, FeaturesDialog
-from src.ui.worker import CameraWorker
+from src.ui.worker import OUTPUT_DIR, CameraWorker
+
+SITE_VIDEOS = Path(__file__).resolve().parents[3] / "originals"  # Music/originals
 
 STYLE = """
 QMainWindow, QWidget { background:#0d1117; color:#e6edf3; font-size:13px; }
@@ -36,7 +39,7 @@ QSplitter::handle { background:#2d333b; }
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Surveillance System - FYP")
+        self.setWindowTitle("Surveillance System - Version 2")
         self.resize(1400, 850)
         self.setStyleSheet(STYLE)
         self.tiles: Dict[str, CameraTile] = {}
@@ -52,6 +55,9 @@ class MainWindow(QMainWindow):
         upload.clicked.connect(self.upload_video)
         tb.addWidget(add)
         tb.addWidget(upload)
+        results = QPushButton("Open results folder")
+        results.clicked.connect(self.open_results)
+        tb.addWidget(results)
         self.summary = QLabel()
         self.summary.setStyleSheet("color:#9aa4af; padding-left:12px;")
         tb.addWidget(self.summary)
@@ -104,13 +110,18 @@ class MainWindow(QMainWindow):
             self._start(dlg.result_config)
 
     def upload_video(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Upload a video to process", "", VIDEO_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Upload a video to process",
+                                              str(SITE_VIDEOS) if SITE_VIDEOS.is_dir() else "", VIDEO_FILTER)
         if not path:
             return
         dlg = FeaturesDialog(os.path.basename(path), ["ppe"], self, title="Process video - choose features")
         if dlg.exec():
             self._start(CameraConfig(name=os.path.basename(path), kind=FILE, source=path,
                                      features=dlg.selected()))
+
+    def open_results(self):
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        os.startfile(os.path.abspath(OUTPUT_DIR))
 
     def _start(self, cfg: CameraConfig, save: bool = True):
         tile = CameraTile(cfg)
@@ -174,7 +185,7 @@ class MainWindow(QMainWindow):
 
     def _file_done(self, cfg: CameraConfig, path: str):
         if path and cfg.id in self.tiles:
-            self.tiles[cfg.id].on_status(f"Finished - saved {path}")
+            self.tiles[cfg.id].on_status("Finished - saved")
 
     def _relayout(self):
         while self.grid.count():

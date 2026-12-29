@@ -19,10 +19,6 @@ runs/
 *.log
 
 # Media folders (images & videos are ignored)
-PPE_PICS/*
-!PPE_PICS/.gitkeep
-PPE_VIDS/*
-!PPE_VIDS/.gitkeep
 outputs/*
 !outputs/**/
 !outputs/**/.gitkeep
@@ -55,5 +51,5 @@ yolov8n.pt
 models/*
 
 # Whitelist core custom model and folder placeholders
-!models/ppe_construction_yolov8.pt
+!models/ppe_yolov8n_finetuned.pt
 !models/.gitkeep
