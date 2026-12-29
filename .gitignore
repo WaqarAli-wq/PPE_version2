@@ -19,9 +19,13 @@ runs/
 *.log
 
 # Media folders (images & videos are ignored)
-outputs/*
+# outputs stays empty: results show people
+outputs/**
 !outputs/**/
 !outputs/**/.gitkeep
+
+# Notebooks show site photos of workers
+*.ipynb
 
 # Saved cameras can contain RTSP usernames/passwords
 config/
